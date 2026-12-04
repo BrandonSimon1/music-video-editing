@@ -43,13 +43,23 @@ yaml.add_representer(type(None), _represent_none)
 
 
 def resolve_vault_path() -> Path:
-    """Find the currently-open Obsidian vault (or the only configured one)."""
-    cfg = Path.home() / "Library/Application Support/obsidian/obsidian.json"
-    data = json.loads(cfg.read_text())
-    vaults = data["vaults"]
-    open_vaults = [v["path"] for v in vaults.values() if v.get("open")]
-    path = open_vaults[0] if open_vaults else next(iter(vaults.values()))["path"]
-    return Path(path)
+    """The vault from the agents repo's one shared setting (TKT-180).
+
+    scripts/vault_location.py in the agents repo picks the path: AGENTS_VAULT
+    (environment, then ~/.config/agents/agent-jobs.env), else the open vault
+    in Obsidian's obsidian.json. Set AGENTS_REPO_DIR if that repo is not at
+    ~/repos/agents.
+    """
+    import importlib.util
+    import os
+    repo = Path(os.environ.get("AGENTS_REPO_DIR") or Path.home() / "repos" / "agents")
+    spec = importlib.util.spec_from_file_location("vault_location", repo / "scripts" / "vault_location.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return Path(module.resolve())
+    except module.VaultError as e:
+        raise SystemExit(f"error: {e}")
 
 
 def read_note(path: Path) -> tuple[dict, str]:
