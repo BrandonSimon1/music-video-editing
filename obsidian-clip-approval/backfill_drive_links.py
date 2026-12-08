@@ -36,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import vault_notes
-from drive_links import DriveResolver, try_view_url
+from drive_links import DriveResolver, default_my_drive_root, try_view_url
 
 CAPTIONED_HEADING = "Captioned Preview"  # as caption_pending_clips.py writes it
 
@@ -92,8 +92,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="report what would change without writing any note")
     parser.add_argument("--vault", type=Path,
                         help="vault root (default: the open Obsidian vault)")
-    parser.add_argument("--my-drive-root", type=Path, default=Path.home() / "Google Drive",
-                        help="where Drive for Desktop mirrors My Drive (default: ~/Google Drive)")
+    parser.add_argument("--my-drive-root", type=Path, default=default_my_drive_root(),
+                        help="where My Drive is: ~/Google Drive in mirror mode, under ~/Library/CloudStorage "
+                             "in stream mode (default: found automatically)")
     parser.add_argument("--drivefs-dir", type=Path,
                         default=Path.home() / "Library" / "Application Support" / "Google" / "DriveFS",
                         help="Drive for Desktop's data folder (default: the standard location)")
