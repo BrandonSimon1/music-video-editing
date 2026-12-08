@@ -35,16 +35,19 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent / "obsidian-clip-approval"))
 
 import vault_notes
+import local_staging
 from backfill_drive_links import fill_notes
 from caption_overlay import add_caption_to_video
-from drive_links import DriveResolver, try_view_url
+from drive_links import DriveResolver, localize, try_view_url
 
 
-def caption_pending_clips(drive_wait: float = 120) -> int:
+def caption_pending_clips(drive_wait: float = 120,
+                          min_free_gb: float = local_staging.DEFAULT_MIN_FREE_GB) -> int:
     vault = vault_notes.resolve_vault_path()
     pending = vault_notes.find_pending_caption_notes(vault)
     resolver = DriveResolver()
     captioned_files: list[Path] = []
+    skipped: list[str] = []
 
     if not pending:
         print("No clips pending captioning.")
@@ -52,7 +55,7 @@ def caption_pending_clips(drive_wait: float = 120) -> int:
         return 0
 
     for note_path, frontmatter in pending:
-        clip_path = Path(frontmatter["clip_path"])
+        clip_path = localize(frontmatter["clip_path"])  # stream mode (TKT-211)
         text = frontmatter.get("caption_text")
         if not text:
             print(f"Skipping {note_path.name}: approved (needs-approval tag removed) but caption_text is blank")
@@ -68,12 +71,27 @@ def caption_pending_clips(drive_wait: float = 120) -> int:
         captioned_path = captioned_dir / f"{video_folder.name}_{clip_path.name}"
 
         print(f"Captioning {clip_path.name}: \"{text}\" {frontmatter.get('caption_emoji') or ''}")
-        add_caption_to_video(
-            video_path=clip_path,
-            text=text,
-            emoji=frontmatter.get("caption_emoji"),
-            output_path=captioned_path,
-        )
+        # Stage on local disk (TKT-211): with Drive for desktop in stream mode
+        # the clip may be online-only, and ffmpeg both reads it more than once
+        # and seeks back in its output. Read a local copy, render locally, then
+        # copy the finished file into Drive. The temp folder is removed even if
+        # a step fails.
+        try:
+            with local_staging.staging_dir() as stage:
+                local_clip = local_staging.stage_in(clip_path, stage, min_free_gb=min_free_gb)
+                local_out = stage / "out" / captioned_path.name
+                local_out.parent.mkdir()
+                add_caption_to_video(
+                    video_path=local_clip,
+                    text=text,
+                    emoji=frontmatter.get("caption_emoji"),
+                    output_path=local_out,
+                )
+                local_staging.place(local_out, captioned_path)
+        except local_staging.StagingError as exc:
+            print(f"  skipped {clip_path.name}: {exc}")
+            skipped.append(clip_path.name)
+            continue
 
         captioned_drive_url, _ = try_view_url(captioned_path, resolver)
         vault_notes.update_frontmatter(note_path, {
@@ -91,6 +109,11 @@ def caption_pending_clips(drive_wait: float = 120) -> int:
 
     wait_for_drive_sync(captioned_files, resolver, drive_wait)
     fill_drive_links(vault, resolver)
+    if skipped:
+        # Left pending for the next run; a non-zero exit makes run_job.sh file a bug ticket.
+        print(f"\n{len(skipped)} clip(s) skipped for lack of local disk space: {', '.join(skipped)}",
+              file=sys.stderr)
+        raise SystemExit(1)
     return len(pending)
 
 
@@ -127,6 +150,9 @@ if __name__ == "__main__":
     parser.add_argument("--drive-wait", type=float, default=120,
                         help="seconds to wait for new captioned files to sync to Google Drive "
                              "before recording their links (default 120; 0 to skip waiting)")
+    parser.add_argument("--min-free-gb", type=float, default=local_staging.DEFAULT_MIN_FREE_GB,
+                        help="don't copy a clip to local temp if that would leave less than this "
+                             "much disk free (default: %(default)s)")
     args = parser.parse_args()
-    n = caption_pending_clips(drive_wait=args.drive_wait)
+    n = caption_pending_clips(drive_wait=args.drive_wait, min_free_gb=args.min_free_gb)
     print(f"\nDone! Captioned {n} clip(s).")

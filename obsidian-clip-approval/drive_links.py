@@ -38,6 +38,33 @@ from pathlib import Path
 DRIVE_VIEW_URL = "https://drive.google.com/file/d/{id}/view"
 
 
+def default_my_drive_root(home: Path | None = None) -> Path:
+    """My Drive in mirror mode (~/Google Drive) or stream mode (under
+    ~/Library/CloudStorage); same rule as magic-carpet-sessions' drive_paths.py."""
+    home = home or Path.home()
+    for entry in sorted((home / "Library" / "CloudStorage").glob("GoogleDrive-*")):
+        candidate = entry / "My Drive"
+        if candidate.is_dir():
+            return candidate.resolve() if candidate.is_symlink() else candidate
+    return home / "Google Drive"
+
+
+def localize(path: Path | str, root: Path | None = None) -> Path:
+    """Re-root a path under `~/Google Drive` that no longer exists onto the
+    current My Drive (notes written in mirror mode hold such paths; after a
+    switch to stream mode the folder may be gone). Existing paths and paths
+    elsewhere are returned unchanged. Same rule as magic-carpet-sessions."""
+    path = Path(path).expanduser()
+    if path.exists():
+        return path
+    try:
+        rel = path.relative_to(Path.home() / "Google Drive")
+    except ValueError:
+        return path
+    candidate = (root or default_my_drive_root()) / rel
+    return candidate if candidate.exists() else path
+
+
 class DriveLinkError(RuntimeError):
     """The path couldn't be resolved to a Drive file (yet)."""
 
@@ -48,7 +75,7 @@ def view_url(file_id: str) -> str:
 
 @dataclass
 class DriveResolver:
-    my_drive_root: Path = field(default_factory=lambda: Path.home() / "Google Drive")
+    my_drive_root: Path = field(default_factory=default_my_drive_root)
     drivefs_dir: Path = field(default_factory=lambda: (
         Path.home() / "Library" / "Application Support" / "Google" / "DriveFS"))
 
@@ -72,10 +99,16 @@ class DriveResolver:
 
         account = self._account_for_root(root_ino)
         if account is None:
+            # No mirror database for this folder: Drive for desktop is in
+            # stream mode (TKT-211). Walk folder names in the cloud metadata
+            # database instead (same fallback as magic-carpet-sessions).
+            found = self._file_id_by_titles(parts, file_stat.st_size)
+            if found:
+                return found
             raise DriveLinkError(
-                f"no Drive for Desktop account under {self.drivefs_dir} mirrors {root}. "
-                "Is Google Drive for Desktop installed, signed in, and set to mirror My Drive "
-                "to that folder?")
+                f"no Drive for Desktop account under {self.drivefs_dir} mirrors {root}, and its "
+                f"metadata database has no single, untrashed file for {target} (not synced to "
+                "Drive yet?). Is Google Drive for Desktop installed and signed in?")
         account_dir, root_local_id = account
 
         with _open_ro(account_dir / "mirror_sqlite.db") as db:
@@ -106,6 +139,40 @@ class DriveResolver:
         if item[1]:
             raise DriveLinkError(f"{target} is in the Drive trash")
         return item[0]
+
+    def _file_id_by_titles(self, parts: tuple[str, ...], size: int) -> str | None:
+        """Drive file ID found by walking folder titles from My Drive in
+        `metadata_sqlite_db` (Drive for desktop's stream-mode database). None
+        unless exactly one untrashed item matches at every step and the last
+        one's size equals the local file's."""
+        for db_path in sorted(self.drivefs_dir.glob("*/metadata_sqlite_db")):
+            try:
+                with _open_ro(db_path) as db:
+                    roots = db.execute(
+                        "SELECT i.stable_id FROM items i WHERE i.local_title = 'My Drive' "
+                        "AND i.is_folder = 1 AND NOT EXISTS "
+                        "(SELECT 1 FROM stable_parents p WHERE p.item_stable_id = i.stable_id)"
+                    ).fetchall()
+                    if len(roots) != 1:
+                        continue
+                    stable_id = roots[0][0]
+                    row = None
+                    for name in parts:
+                        rows = db.execute(
+                            "SELECT i.stable_id, i.id, i.file_size, i.is_folder FROM stable_parents p "
+                            "JOIN items i ON i.stable_id = p.item_stable_id "
+                            "WHERE p.parent_stable_id = ? AND i.local_title = ? "
+                            "AND i.trashed = 0 AND i.is_tombstone = 0", (stable_id, name)).fetchall()
+                        if len(rows) != 1:
+                            row = None
+                            break
+                        row = rows[0]
+                        stable_id = row[0]
+            except (sqlite3.Error, DriveLinkError):
+                continue
+            if row and not row[3] and row[1] and row[2] == size:
+                return row[1]
+        return None
 
     def _account_for_root(self, root_ino: int) -> tuple[Path, int] | None:
         """Find the account whose mirrored My Drive root folder is this inode."""

@@ -20,6 +20,12 @@ Reruns are idempotent: a clip whose timecode-derived filename already exists
 is not re-rendered, and a note that already exists for that filename is not
 overwritten (it may already be reviewed/approved by a human).
 
+Google Drive for desktop in stream mode (TKT-211): the video is copied to a
+local temp folder first (unless --no-stage), the analysis and ffmpeg work on
+that copy, rendered clips are copied back into <folder>/clips/, and the temp
+folder is removed on success or failure. --min-free-gb (default 30) stops the
+copy if it would leave less disk free than that.
+
 Adding a new algorithm:
   1. Create clip-splitting/algorithms/<name>.py
   2. Implement ALGORITHM_NAME, ALGORITHM_VERSION, add_args(parser), run(video, cache_dir, args)
@@ -30,6 +36,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import importlib
 import json
 import subprocess
@@ -42,6 +49,7 @@ ALGORITHMS_DIR = Path(__file__).parent / "algorithms"
 sys.path.insert(0, str(Path(__file__).parent.parent / "obsidian-clip-approval"))
 import vault_notes
 from drive_links import DriveResolver, try_view_url
+import local_staging
 
 VIDEO_EXTENSIONS = {".mov", ".mp4", ".avi", ".mkv", ".mts", ".m4v"}
 
@@ -84,12 +92,17 @@ def load_algorithm(name: str):
     return mod
 
 
-def render_clips_mp4(clips: list, video_file: Path, output_dir: Path) -> dict[int, Path]:
+def render_clips_mp4(clips: list, video_file: Path, output_dir: Path,
+                     work_dir: Path | None = None) -> dict[int, Path]:
     """Render each clip to <output_dir>/clip-<start-timecode>-<end-timecode>.mp4.
 
     Skips clips whose file already exists (idempotent reruns). Returns a map
     of the clip's index in `clips` to its rendered path, for every clip
     (freshly rendered or already present) — callers need the path either way.
+
+    With `work_dir` (a local folder), ffmpeg writes each clip there and the
+    finished file is then moved into `output_dir`, so ffmpeg never writes to,
+    or leaves a half-written file in, a streamed Google Drive folder (TKT-211).
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = {}
@@ -100,6 +113,7 @@ def render_clips_mp4(clips: list, video_file: Path, output_dir: Path) -> dict[in
         paths[i] = outfile
         if outfile.exists():
             continue
+        target = (work_dir / filename) if work_dir else outfile
         cmd = [
             "ffmpeg",
             "-ss", str(clip["start_time"]),
@@ -107,16 +121,29 @@ def render_clips_mp4(clips: list, video_file: Path, output_dir: Path) -> dict[in
             "-i", str(video_file),
             "-c", "copy",
             "-avoid_negative_ts", "make_zero",
-            "-y", str(outfile),
+            "-y", str(target),
         ]
         print(f"  {clip['start_time']:7.2f}s  ({clip['duration']:5.2f}s) → {outfile.name}")
-        subprocess.run(cmd, capture_output=True, check=True)
+        try:
+            subprocess.run(cmd, capture_output=True, check=True)
+            if work_dir:
+                local_staging.place(target, outfile)
+        finally:
+            if work_dir:
+                target.unlink(missing_ok=True)
         n_rendered += 1
     print(f"Rendered {n_rendered} new clips ({len(clips) - n_rendered} already present) in {output_dir}")
     return paths
 
 
 def main():
+    # The ExitStack removes the local staging folder on success and on any
+    # failure, including sys.exit() (TKT-211).
+    with contextlib.ExitStack() as stack:
+        _main(stack)
+
+
+def _main(stack: contextlib.ExitStack):
     # Two-pass arg parsing: first identify --algorithm so we can load its add_args,
     # then do a full parse with all flags registered.
     pre = argparse.ArgumentParser(add_help=False)
@@ -153,6 +180,15 @@ def main():
     g_vis.add_argument("--visual-frames", type=int, default=1,
                        help="Frames per clip for majority vote (default: 1)")
 
+    # Local staging (TKT-211)
+    g_stage = parser.add_argument_group("local staging")
+    g_stage.add_argument("--no-stage", action="store_true",
+                         help="Read the video straight from its folder instead of copying it to "
+                              "local temp first (only sensible when it is already on local disk)")
+    g_stage.add_argument("--min-free-gb", type=float, default=local_staging.DEFAULT_MIN_FREE_GB,
+                         help="Don't copy the video to local temp if that would leave less than "
+                              "this much disk free (default: %(default)s)")
+
     # Obsidian clip-approval notes
     g_vault = parser.add_argument_group("obsidian notes")
     g_vault.add_argument("--no-vault-notes", action="store_true",
@@ -172,6 +208,19 @@ def main():
     except (FileNotFoundError, ValueError) as e:
         sys.exit(f"Error: {e}")
     print(f"Video:     {video_file.name}")
+
+    # Work on a local copy: the original may be in a streamed Google Drive
+    # folder (online-only, slow to read, read many times by the analysis and
+    # by every ffmpeg clip). Outputs are copied back (TKT-211).
+    stage = None
+    work_video = video_file
+    if not args.no_stage:
+        stage = stack.enter_context(local_staging.staging_dir())
+        print(f"Staging {video_file.name} to local disk ({stage}) ...")
+        try:
+            work_video = local_staging.stage_in(video_file, stage, min_free_gb=args.min_free_gb)
+        except local_staging.StagingError as e:
+            sys.exit(f"Error: {e}")
     print(f"Algorithm: {algo.ALGORITHM_NAME} ({algo.ALGORITHM_VERSION})")
 
     # Analysis cache dir (algorithms may use or ignore it)
@@ -180,7 +229,7 @@ def main():
 
     # Run the algorithm → raw clips
     print(f"\n=== {algo.ALGORITHM_NAME} ===")
-    clips = algo.run(video_file, cache_dir, args)
+    clips = algo.run(work_video, cache_dir, args)
     n_built = len(clips)
     print(f"Got {n_built} clips from algorithm")
 
@@ -234,7 +283,7 @@ def main():
             from allin1_clip_extractor import visual_filter_clips
             visual_data = visual_filter_clips(
                 str(current_json),
-                str(video_file),
+                str(work_video),
                 output_json=str(tmp_visual_filtered),
                 model=args.visual_model,
                 workers=args.visual_workers,
@@ -249,7 +298,7 @@ def main():
 
     # Render (flat clips/, timecode-named, idempotent)
     print("\n=== Render ===")
-    clip_paths = render_clips_mp4(final_clips, video_file, clips_dir)
+    clip_paths = render_clips_mp4(final_clips, work_video, clips_dir, work_dir=stage)
 
     # Params, for provenance on each note (no clips.json anymore)
     params = {

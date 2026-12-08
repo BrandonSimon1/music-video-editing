@@ -227,17 +227,27 @@ class DriveLinkTests(unittest.TestCase):
                         f'<video src="file://{clip}" controls></video>\n')
 
         def fake_caption(video_path, text, emoji, output_path):
-            # Stands in for ffmpeg, and for Drive for Desktop syncing the result.
-            self.drive.add_file(str(Path(output_path).relative_to(self.drive.root)))
+            # Stands in for ffmpeg, which now renders in a local staging folder (TKT-211).
+            self.assertNotIn(str(self.drive.root), str(output_path))
+            Path(output_path).write_bytes(b"video")
+
+        real_place = job.local_staging.place
+
+        def place_and_sync(local, dst):
+            # The copy into Drive, then Drive for Desktop syncing the result.
+            real_place(local, dst)
+            self.drive.add_file(str(Path(dst).relative_to(self.drive.root)))
 
         originals = (job.vault_notes.resolve_vault_path, job.add_caption_to_video, job.DriveResolver)
         job.vault_notes.resolve_vault_path = lambda: self.vault
         job.add_caption_to_video = fake_caption
         job.DriveResolver = self.drive.resolver
+        job.local_staging.place = place_and_sync
         try:
             job.caption_pending_clips(drive_wait=0)
         finally:
             job.vault_notes.resolve_vault_path, job.add_caption_to_video, job.DriveResolver = originals
+            job.local_staging.place = real_place
 
         captioned = self.drive.root / "Content/mcs/captioned-clips/v2_clip-f.mp4"
         fm, body = vault_notes.read_note(note)
