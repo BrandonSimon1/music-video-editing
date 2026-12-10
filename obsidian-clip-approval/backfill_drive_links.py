@@ -36,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import vault_notes
-from drive_links import DriveResolver, default_my_drive_root, try_view_url
+from drive_links import DriveResolver, default_my_drive_root, localize, try_view_url
 
 CAPTIONED_HEADING = "Captioned Preview"  # as caption_pending_clips.py writes it
 
@@ -59,7 +59,10 @@ def fill_note(path: Path, resolver: DriveResolver, write: bool = True) -> NoteRe
         local = frontmatter.get(path_field)
         if not local:
             continue  # e.g. not captioned yet
-        url, reason = try_view_url(local, resolver)
+        # A note written in mirror mode holds `~/Google Drive/...`, which is gone
+        # after the switch to stream mode: look the file up at its current path
+        # (TKT-217). The note's own text, embed included, keeps the original string.
+        url, reason = try_view_url(localize(local, resolver.my_drive_root), resolver)
         if url is None:
             result.unresolved[path_field] = (local, reason)
             continue

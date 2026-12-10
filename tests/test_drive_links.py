@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "obsidian-clip-approval"))
 
@@ -178,6 +179,24 @@ class DriveLinkTests(unittest.TestCase):
         text = self.note.read_text()
         self.assertNotIn("old-id", text)
         self.assertEqual(text.count("Open original in Google Drive"), 1)
+
+    def test_backfill_follows_old_mirror_paths_to_the_current_my_drive(self):
+        # A note written in mirror mode holds `~/Google Drive/...`; after the
+        # switch to stream mode that folder is gone (TKT-217).
+        home = Path(self.tmp.name) / "home"
+        old = home / "Google Drive"
+        oc = old / self.clip.relative_to(self.drive.root)
+        ocap = old / self.captioned.relative_to(self.drive.root)
+        self.note.write_text(NOTE.format(clip=oc, captioned=ocap))
+        with mock.patch.object(Path, "home", classmethod(lambda c: home)):
+            result = fill_note(self.note, self.drive.resolver())
+        self.assertEqual(result.unresolved, {})
+        fm, body = vault_notes.read_note(self.note)
+        self.assertEqual(fm["clip_drive_url"], self.drive.url(self.clip))
+        self.assertEqual(fm["captioned_drive_url"], self.drive.url(self.captioned))
+        self.assertEqual(fm["clip_path"], str(oc))  # the note's own paths are left alone
+        self.assertIn(f"[Open original in Google Drive]({self.drive.url(self.clip)})\n\n"
+                      f'<video src="file://{oc}" controls></video>', body)
 
     def test_dry_run_writes_nothing_and_reports_unresolved(self):
         unsynced = self.drive.add_file("Content/mcs/v/clips/clip-c.mp4", synced=False)
