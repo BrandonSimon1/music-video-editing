@@ -257,15 +257,15 @@ class DriveLinkTests(unittest.TestCase):
             real_place(local, dst)
             self.drive.add_file(str(Path(dst).relative_to(self.drive.root)))
 
-        originals = (job.vault_notes.resolve_vault_path, job.add_caption_to_video, job.DriveResolver)
+        originals = (job.vault_notes.resolve_vault_path, job.edit_modules.add_caption_to_video, job.DriveResolver)
         job.vault_notes.resolve_vault_path = lambda: self.vault
-        job.add_caption_to_video = fake_caption
+        job.edit_modules.add_caption_to_video = fake_caption
         job.DriveResolver = self.drive.resolver
         job.local_staging.place = place_and_sync
         try:
             job.caption_pending_clips(drive_wait=0)
         finally:
-            job.vault_notes.resolve_vault_path, job.add_caption_to_video, job.DriveResolver = originals
+            job.vault_notes.resolve_vault_path, job.edit_modules.add_caption_to_video, job.DriveResolver = originals
             job.local_staging.place = real_place
 
         captioned = self.drive.root / "Content/mcs/captioned-clips/v2_clip-f.mp4"

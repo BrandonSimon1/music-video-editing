@@ -145,6 +145,9 @@ def create_clip_note(
         "beat_density": clip.get("beat_density"),
         "caption_text": None,
         "caption_emoji": None,
+        # Edit modules the runner applies in order (TKT-297); see caption-overlay/edit_modules.py.
+        "edits": ["caption"],
+        "final_path": None,
         "captioned_path": None,
         CAPTIONED_DRIVE_FIELD: None,
     }

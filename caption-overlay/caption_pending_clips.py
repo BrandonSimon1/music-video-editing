@@ -1,4 +1,10 @@
-"""Caption every approved, pending clip found in the Obsidian vault.
+"""Run the editing step on every approved, pending clip found in the Obsidian vault.
+
+Since TKT-297 this is the general editing runner, not only the captioner (the
+filename stays so the launchd job keeps working). Each clip note's `edits:`
+list (default `[caption]`) names the edit modules to run, in order, each on
+the previous output; see edit_modules.py. The last output is `final_path`, and
+`captioned_path` is written with the same value so the upload job is unchanged.
 
 Scans for #music-clip notes without the `needs-approval` tag and with
 `status: pending-caption`
@@ -37,7 +43,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "obsidian-clip-approval"))
 import vault_notes
 import local_staging
 from backfill_drive_links import fill_notes
-from caption_overlay import add_caption_to_video
+import edit_modules
 from drive_links import DriveResolver, localize, try_view_url
 
 
@@ -48,6 +54,7 @@ def caption_pending_clips(drive_wait: float = 120,
     resolver = DriveResolver()
     captioned_files: list[Path] = []
     skipped: list[str] = []
+    failed: list[str] = []
 
     if not pending:
         print("No clips pending captioning.")
@@ -56,8 +63,15 @@ def caption_pending_clips(drive_wait: float = 120,
 
     for note_path, frontmatter in pending:
         clip_path = localize(frontmatter["clip_path"])  # stream mode (TKT-211)
+        edits = edit_modules.edits_for(frontmatter)
+        try:
+            edit_modules.validate(edits)
+        except edit_modules.EditError as exc:
+            print(f"Skipping {note_path.name}: {exc}", file=sys.stderr)
+            failed.append(note_path.name)
+            continue
         text = frontmatter.get("caption_text")
-        if not text:
+        if "caption" in edits and not text:
             print(f"Skipping {note_path.name}: approved (needs-approval tag removed) but caption_text is blank")
             continue
 
@@ -70,7 +84,7 @@ def caption_pending_clips(drive_wait: float = 120,
         captioned_dir.mkdir(exist_ok=True)
         captioned_path = captioned_dir / f"{video_folder.name}_{clip_path.name}"
 
-        print(f"Captioning {clip_path.name}: \"{text}\" {frontmatter.get('caption_emoji') or ''}")
+        print(f"Editing {clip_path.name} ({' -> '.join(edits)}): \"{text}\" {frontmatter.get('caption_emoji') or ''}")
         # Stage on local disk (TKT-211): with Drive for desktop in stream mode
         # the clip may be online-only, and ffmpeg both reads it more than once
         # and seeks back in its output. Read a local copy, render locally, then
@@ -79,15 +93,14 @@ def caption_pending_clips(drive_wait: float = 120,
         try:
             with local_staging.staging_dir() as stage:
                 local_clip = local_staging.stage_in(clip_path, stage, min_free_gb=min_free_gb)
-                local_out = stage / "out" / captioned_path.name
-                local_out.parent.mkdir()
-                add_caption_to_video(
-                    video_path=local_clip,
-                    text=text,
-                    emoji=frontmatter.get("caption_emoji"),
-                    output_path=local_out,
-                )
+                work = stage / "out"
+                work.mkdir()
+                local_out = edit_modules.run_edits(local_clip, frontmatter, {"work_dir": work}, edits)
                 local_staging.place(local_out, captioned_path)
+        except edit_modules.EditError as exc:
+            print(f"  failed {clip_path.name}: {exc}", file=sys.stderr)
+            failed.append(clip_path.name)
+            continue
         except local_staging.StagingError as exc:
             print(f"  skipped {clip_path.name}: {exc}")
             skipped.append(clip_path.name)
@@ -95,6 +108,10 @@ def caption_pending_clips(drive_wait: float = 120,
 
         captioned_drive_url, _ = try_view_url(captioned_path, resolver)
         vault_notes.update_frontmatter(note_path, {
+            "edits": edits,
+            "edit_results": frontmatter.get("edit_results"),
+            "final_path": str(captioned_path.resolve()),
+            # Kept so the upload job (which reads captioned_path) is unchanged.
             "captioned_path": str(captioned_path.resolve()),
             vault_notes.CAPTIONED_DRIVE_FIELD: captioned_drive_url,
             "status": "captioned",
@@ -109,6 +126,9 @@ def caption_pending_clips(drive_wait: float = 120,
 
     wait_for_drive_sync(captioned_files, resolver, drive_wait)
     fill_drive_links(vault, resolver)
+    if failed:
+        print(f"\n{len(failed)} clip(s) failed to edit: {', '.join(failed)}", file=sys.stderr)
+        raise SystemExit(1)
     if skipped:
         # Left pending for the next run; a non-zero exit makes run_job.sh file a bug ticket.
         print(f"\n{len(skipped)} clip(s) skipped for lack of local disk space: {', '.join(skipped)}",
