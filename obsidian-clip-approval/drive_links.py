@@ -1,8 +1,9 @@
 """Google Drive links for clip files, from Drive for Desktop's local database.
 
 The clips (and their captioned versions) live in My Drive, which Google
-Drive for Desktop mirrors to ~/Google Drive. A clip note's `clip_path` and
-`captioned_path` are local paths into that mirror, so they only resolve on
+Drive for Desktop mirrors to ~/Google Drive (mirror mode) or keeps under
+~/Library/CloudStorage/GoogleDrive-<email>/My Drive (stream mode). A clip note's `clip_path` and
+`captioned_path` are local paths into My Drive, so they only resolve on
 this Mac. This module turns such a path into the file's Drive link, so the
 note also works from anywhere Brandon is signed in to Drive.
 
