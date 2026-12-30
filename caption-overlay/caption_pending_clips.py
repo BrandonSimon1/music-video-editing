@@ -63,17 +63,22 @@ def caption_pending_clips(drive_wait: float = 120,
 
     for note_path, frontmatter in pending:
         clip_path = localize(frontmatter["clip_path"])  # stream mode (TKT-211)
-        edits = edit_modules.edits_for(frontmatter)
         try:
+            edits = edit_modules.edits_for(frontmatter)
+            if set(edits) & edit_modules.NOT_BUILT:
+                print(f"Skipping {note_path.name}: processing '{edit_modules.processing_for(frontmatter)}' "
+                      "is not built yet; left pending")
+                continue
             edit_modules.validate(edits)
         except edit_modules.EditError as exc:
             print(f"Skipping {note_path.name}: {exc}", file=sys.stderr)
             failed.append(note_path.name)
             continue
-        text = frontmatter.get("caption_text")
-        if "caption" in edits and not text:
-            print(f"Skipping {note_path.name}: approved (needs-approval tag removed) but caption_text is blank")
+        missing = edit_modules.missing_setting(frontmatter, edits)
+        if missing:
+            print(f"Skipping {note_path.name}: approved (needs-approval tag removed) but {missing} is blank")
             continue
+        text = frontmatter.get("caption_text")
 
         # clip_path is <mcs-root>/<video-folder>/clips/clip-....mp4. The
         # video-folder name prefixes the output filename so clips from
@@ -84,7 +89,8 @@ def caption_pending_clips(drive_wait: float = 120,
         captioned_dir.mkdir(exist_ok=True)
         captioned_path = captioned_dir / f"{video_folder.name}_{clip_path.name}"
 
-        print(f"Editing {clip_path.name} ({' -> '.join(edits)}): \"{text}\" {frontmatter.get('caption_emoji') or ''}")
+        detail = f" \"{text}\" {frontmatter.get('caption_emoji') or ''}" if "caption" in edits else ""
+        print(f"Editing {clip_path.name} ({' -> '.join(edits)}):{detail}")
         # Stage on local disk (TKT-211): with Drive for desktop in stream mode
         # the clip may be online-only, and ffmpeg both reads it more than once
         # and seeks back in its output. Read a local copy, render locally, then
