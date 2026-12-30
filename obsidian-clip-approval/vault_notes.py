@@ -151,9 +151,15 @@ def create_clip_note(
         "segment_labels": clip.get("segment_labels", []),
         "num_measures": clip.get("num_measures"),
         "beat_density": clip.get("beat_density"),
+        # Processing method, chosen at initial approval (TKT-330): `caption` or
+        # `carpet`. It decides `edits:` below, and which settings apply:
+        # caption_text / caption_emoji for caption, landscape_seed for carpet.
+        "processing": "caption",
         "caption_text": None,
         "caption_emoji": None,
-        # Edit modules the runner applies in order (TKT-297); see caption-overlay/edit_modules.py.
+        "landscape_seed": None,
+        # Edit modules the runner applies in order (TKT-297); derived from
+        # `processing`, see caption-overlay/edit_modules.py.
         "edits": ["caption"],
         "final_path": None,
         "captioned_path": None,

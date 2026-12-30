@@ -33,6 +33,18 @@ from caption_overlay import add_caption_to_video
 
 DEFAULT_EDITS = ["caption"]
 
+# The processing method chosen at initial approval (TKT-330) and the edits it
+# runs. Settings belong to one method: `caption_text` / `caption_emoji` to
+# caption, `landscape_seed` to carpet. A carpet clip is not captioned.
+PROCESSING_EDITS: dict[str, list[str]] = {
+    "caption": ["caption"],
+    "carpet": ["carpet"],
+}
+DEFAULT_PROCESSING = "caption"
+# Methods that can be chosen but have no module yet (carpet is its own ticket).
+# The runner leaves their clips pending instead of failing them.
+NOT_BUILT = {"carpet"}
+
 
 class EditError(Exception):
     """An edit can't run on this clip (bad config, missing field)."""
@@ -58,10 +70,36 @@ EDITS: dict[str, Callable[[Path, dict, dict], Path]] = {
 }
 
 
+def processing_for(clip_note: dict) -> str:
+    """The note's processing method; a note without one (made before TKT-330) is caption."""
+    processing = clip_note.get("processing")
+    if processing is None or str(processing).strip() == "":
+        return DEFAULT_PROCESSING
+    return str(processing).strip().lower()
+
+
 def edits_for(clip_note: dict) -> list[str]:
-    """The note's edit list; a note without one (made before TKT-297) is just captioned."""
+    """The edits to run: from `processing` when the note has one, else its `edits`
+    list (notes from TKT-297), else just the caption. `processing` wins because
+    it is what the reviewer sets at approval."""
+    processing = clip_note.get("processing")
+    if processing is not None and str(processing).strip() != "":
+        name = processing_for(clip_note)
+        if name not in PROCESSING_EDITS:
+            raise EditError(f"unknown processing method: {name} (known: {', '.join(sorted(PROCESSING_EDITS))})")
+        return list(PROCESSING_EDITS[name])
     edits = clip_note.get("edits")
     return list(edits) if edits else list(DEFAULT_EDITS)
+
+
+def missing_setting(clip_note: dict, edits: list[str]) -> str | None:
+    """Name of a setting the clip's own method needs but the note leaves blank, else None.
+    Only the chosen method's settings are read: a carpet clip's caption is ignored."""
+    if "caption" in edits and not clip_note.get("caption_text"):
+        return "caption_text"
+    if "carpet" in edits and not str(clip_note.get("landscape_seed") or "").strip():
+        return "landscape_seed"
+    return None
 
 
 def validate(edits: list[str]) -> None:

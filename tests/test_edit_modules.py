@@ -74,6 +74,54 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(final.name, "in.a.b.mp4")
         self.assertEqual(set(note["edit_results"]), {"a", "b"})
 
+    def test_processing_field_picks_the_edits(self):
+        self.assertEqual(edit_modules.edits_for({"processing": "caption"}), ["caption"])
+        self.assertEqual(edit_modules.edits_for({"processing": "Carpet"}), ["carpet"])
+        # processing wins over a stale edits list; blank falls back to edits/default
+        self.assertEqual(edit_modules.edits_for({"processing": "carpet", "edits": ["caption"]}), ["carpet"])
+        self.assertEqual(edit_modules.edits_for({"processing": "", "edits": ["caption"]}), ["caption"])
+        self.assertEqual(edit_modules.processing_for({}), "caption")
+        with self.assertRaises(edit_modules.EditError):
+            edit_modules.edits_for({"processing": "sparkles"})
+
+    def test_each_method_reads_only_its_own_settings(self):
+        caption_note = {"processing": "caption", "caption_text": "Hi", "landscape_seed": ""}
+        carpet_note = {"processing": "carpet", "caption_text": "", "landscape_seed": "desert dunes"}
+        self.assertIsNone(edit_modules.missing_setting(caption_note, ["caption"]))
+        self.assertIsNone(edit_modules.missing_setting(carpet_note, ["carpet"]))
+        self.assertEqual(edit_modules.missing_setting({"caption_text": ""}, ["caption"]), "caption_text")
+        self.assertEqual(edit_modules.missing_setting({"landscape_seed": " "}, ["carpet"]), "landscape_seed")
+
+    def test_new_clip_notes_default_to_caption_processing(self):
+        vault = self.tmp / "vault"
+        clip = self.tmp / "v" / "clips" / "clip-a.mp4"
+        clip.parent.mkdir(parents=True)
+        clip.write_bytes(b"x")
+        path = vault_notes.create_clip_note(
+            vault, "v", {"start_time": 1.0, "end_time": 2.0, "duration": 1.0}, clip,
+            source_video="v.MOV", analysis_path=None, algorithm="a", algorithm_version="1", params={})
+        fm, _ = vault_notes.read_note(path)
+        self.assertEqual(fm["processing"], "caption")
+        self.assertIn("landscape_seed", fm)
+        self.assertEqual(edit_modules.edits_for(fm), fm["edits"])
+
+    def test_runner_leaves_carpet_clips_pending(self):
+        vault = self.tmp / "vault"
+        notes_dir = vault / vault_notes.NOTES_SUBDIR / "video-1"
+        notes_dir.mkdir(parents=True)
+        note = notes_dir / "clip-c.md"
+        vault_notes.write_note(note, {
+            "tags": [vault_notes.TAG], "status": "pending-caption", "clip_path": str(self.tmp / "none.mp4"),
+            "processing": "carpet", "landscape_seed": "desert dunes", "caption_text": None,
+        }, "# clip-c\n")
+        with mock.patch.object(vault_notes, "resolve_vault_path", return_value=vault), \
+                mock.patch.object(caption_pending_clips, "DriveResolver", return_value=mock.Mock()), \
+                mock.patch.object(caption_pending_clips, "localize", side_effect=lambda p: Path(p)), \
+                mock.patch.object(caption_pending_clips, "fill_drive_links"):
+            caption_pending_clips.caption_pending_clips(drive_wait=0)
+        fm, _ = vault_notes.read_note(note)
+        self.assertEqual(fm["status"], "pending-caption")
+
     def test_caption_requires_text(self):
         with self.assertRaises(edit_modules.EditError):
             edit_modules.caption(self.tmp / "in.mp4", {"caption_text": ""}, {"work_dir": self.tmp})
