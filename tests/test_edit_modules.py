@@ -79,7 +79,6 @@ class ContractTests(unittest.TestCase):
             edit_modules.caption(self.tmp / "in.mp4", {"caption_text": ""}, {"work_dir": self.tmp})
 
 
-@unittest.skipUnless(CAN_RENDER, "needs ffmpeg and the macOS caption fonts")
 class TagTests(unittest.TestCase):
     def test_with_tag_adds_once_and_keeps_order(self):
         self.assertEqual(vault_notes.with_tag({"tags": ["music-clip"]}, "needs-approval"),
@@ -89,6 +88,7 @@ class TagTests(unittest.TestCase):
         self.assertEqual(vault_notes.with_tag({}, "needs-approval"), ["needs-approval"])
 
 
+@unittest.skipUnless(CAN_RENDER, "needs ffmpeg and the macOS caption fonts")
 class EquivalenceTests(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
