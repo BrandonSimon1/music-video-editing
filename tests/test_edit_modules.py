@@ -127,6 +127,15 @@ class ContractTests(unittest.TestCase):
             edit_modules.caption(self.tmp / "in.mp4", {"caption_text": ""}, {"work_dir": self.tmp})
 
 
+class TagTests(unittest.TestCase):
+    def test_with_tag_adds_once_and_keeps_order(self):
+        self.assertEqual(vault_notes.with_tag({"tags": ["music-clip"]}, "needs-approval"),
+                         ["music-clip", "needs-approval"])
+        self.assertEqual(vault_notes.with_tag({"tags": ["a", "needs-approval"]}, "needs-approval"),
+                         ["a", "needs-approval"])
+        self.assertEqual(vault_notes.with_tag({}, "needs-approval"), ["needs-approval"])
+
+
 @unittest.skipUnless(CAN_RENDER, "needs ffmpeg and the macOS caption fonts")
 class EquivalenceTests(unittest.TestCase):
     def setUp(self):
@@ -173,6 +182,9 @@ class EquivalenceTests(unittest.TestCase):
         self.assertEqual(fm["final_path"], fm["captioned_path"])
         self.assertEqual(fm["edits"], ["caption"])
         self.assertIn("## Captioned Preview", body)
+        # second approval (TKT-331): the processed output waits for review
+        self.assertEqual(fm["tags"], [vault_notes.TAG, vault_notes.NEEDS_APPROVAL_TAG])
+        self.assertEqual(vault_notes.find_pending_caption_notes(vault), [])
         # the vault_notes helper the upload job's queue uses still sees it as captioned
         self.assertEqual(fm["edit_results"]["caption"]["text"], "Hi")
 

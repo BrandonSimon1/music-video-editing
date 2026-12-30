@@ -76,6 +76,14 @@ def write_note(path: Path, frontmatter: dict, body: str) -> None:
     path.write_text(f"---\n{fm_text}---\n{body}")
 
 
+def with_tag(frontmatter: dict, tag: str) -> list:
+    """The note's tags with `tag` added (never duplicated), order kept."""
+    tags = list(frontmatter.get("tags") or [])
+    if tag not in tags:
+        tags.append(tag)
+    return tags
+
+
 def update_frontmatter(path: Path, updates: dict) -> None:
     frontmatter, body = read_note(path)
     frontmatter.update(updates)
