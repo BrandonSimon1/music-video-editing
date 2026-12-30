@@ -13,7 +13,9 @@ wiki/investigations/obsidian-clip-approval/index.md), runs caption_overlay.py
 on each, and writes the result into a shared `captioned-clips/` folder that
 sits alongside all the per-video session folders (not nested under any one
 video), so uploaders only need to watch one place. Updates the note with the
-captioned file's path and `status: captioned`, and appends a second video
+captioned file's path and `status: captioned`, re-adds the `needs-approval` tag
+as the second approval (TKT-331: the upload job skips the note until a human
+has reviewed the output and removed the tag), and appends a second video
 embed to the note body ("Captioned Preview") so the captioned output can be
 checked for caption placement/sizing/timing right from the vault, alongside
 the original clip embed, before it gets uploaded anywhere. Upload
@@ -115,6 +117,9 @@ def caption_pending_clips(drive_wait: float = 120,
             "captioned_path": str(captioned_path.resolve()),
             vault_notes.CAPTIONED_DRIVE_FIELD: captioned_drive_url,
             "status": "captioned",
+            # Second approval (TKT-331): the processed output waits for a human
+            # to review it. Removing the tag releases it to the upload job.
+            "tags": vault_notes.with_tag(frontmatter, vault_notes.NEEDS_APPROVAL_TAG),
         })
         vault_notes.append_video_embed(
             note_path, "Captioned Preview", captioned_path,
@@ -122,7 +127,7 @@ def caption_pending_clips(drive_wait: float = 120,
             link_text=vault_notes.DRIVE_LINK_FIELDS["captioned_path"][1],
         )
         captioned_files.append(captioned_path)
-        print(f"  -> {captioned_path} (note updated: status=captioned, captioned preview embedded)")
+        print(f"  -> {captioned_path} (note updated: status=captioned, needs-approval re-added for output review, preview embedded)")
 
     wait_for_drive_sync(captioned_files, resolver, drive_wait)
     fill_drive_links(vault, resolver)
